@@ -3,27 +3,49 @@ import subprocess
 import json
 import pandas as pd
 import os
+import urllib.request
+import zipfile
 from io import BytesIO
 
 st.set_page_config(page_title="Nuclei 漏洞掃描器", layout="wide")
 
+# 定義檔案名稱與路徑
+NUCLEI_URL = "https://github.com/projectdiscovery/nuclei/releases/download/v3.2.0/nuclei_3.2.0_linux_amd64.zip"
+NUCLEI_DIR = os.getcwd() # 取得當前工作目錄
+NUCLEI_EXEC = os.path.join(NUCLEI_DIR, "nuclei")
+
 # ==========================================
-# 自動安裝與初始化 Nuclei (Streamlit Cloud 專用)
+# 自動安裝與初始化 Nuclei (強化版)
 # ==========================================
 @st.cache_resource(show_spinner=False)
 def setup_nuclei():
-    if not os.path.exists("./nuclei"):
-        with st.spinner("初次執行：正在背景下載 Nuclei 引擎與更新特徵庫..."):
-            # 下載 Linux AMD64 版本 (請依 Nuclei 最新版號微調)
-            os.system("wget https://github.com/projectdiscovery/nuclei/releases/download/v3.2.0/nuclei_3.2.0_linux_amd64.zip -O nuclei.zip")
-            os.system("unzip -o nuclei.zip")
-            os.system("chmod +x nuclei")
-            # 更新 templates
-            os.system("./nuclei -ut")
-        return True
-    return True
+    if not os.path.exists(NUCLEI_EXEC):
+        with st.spinner("初次執行：正在背景下載 Nuclei 引擎與更新特徵庫... (這可能需要 1-2 分鐘)"):
+            try:
+                # 1. 使用 Python 下載 Zip 檔
+                response = urllib.request.urlopen(NUCLEI_URL)
+                zip_data = response.read()
+                
+                # 2. 解壓縮
+                with zipfile.ZipFile(BytesIO(zip_data)) as z:
+                    z.extractall(NUCLEI_DIR)
+                
+                # 3. 賦予執行權限 (Linux/Mac 需要)
+                os.chmod(NUCLEI_EXEC, 0o755)
+                
+                # 4. 更新漏洞特徵庫
+                subprocess.run([NUCLEI_EXEC, "-ut"], capture_output=True)
+                return True, "安裝成功"
+                
+            except Exception as e:
+                return False, f"安裝失敗: {str(e)}"
+    return True, "已安裝"
 
-setup_nuclei()
+# 執行初始化檢查
+is_ready, msg = setup_nuclei()
+if not is_ready:
+    st.error(f"Nuclei 引擎準備失敗，無法執行掃描。錯誤訊息：{msg}")
+    st.stop() # 停止執行後續程式碼
 # ==========================================
 
 st.title("🛡️ 基礎設施安全掃描平台")
@@ -39,17 +61,21 @@ if st.button("🚀 開始掃描"):
         if os.path.exists("nuclei_output.json"):
             os.remove("nuclei_output.json")
             
-        # 注意這裡改用 ./nuclei 來執行當前目錄下的 binary
-        cmd = ["./nuclei", "-u", target_url, "-j", "-o", "nuclei_output.json"]
+        # 使用絕對路徑 NUCLEI_EXEC 來執行
+        cmd = [NUCLEI_EXEC, "-u", target_url, "-j", "-o", "nuclei_output.json"]
+        
         if scan_mode == "僅測試 CVE 漏洞":
             cmd.extend(["-tags", "cve"])
         elif scan_mode == "僅測試錯誤配置 (Misconfiguration)":
             cmd.extend(["-tags", "misconfig"])
 
         with st.spinner("Nuclei 正在掃描中，請稍候... (可能需要數分鐘)"):
-            process = subprocess.run(cmd, capture_output=True, text=True)
-            
-        st.success("掃描完成！")
+            try:
+                process = subprocess.run(cmd, capture_output=True, text=True)
+                st.success("掃描完成！")
+            except Exception as e:
+                st.error(f"執行掃描時發生錯誤：{str(e)}")
+                st.stop()
 
         results = []
         if os.path.exists("nuclei_output.json"):
